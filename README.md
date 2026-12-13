@@ -56,7 +56,7 @@ make build
 # Binary at ./bin/ical
 ```
 
-> **Requires macOS.** Uses cgo + EventKit. On first run, macOS will prompt for Calendar access.
+> **Requires macOS 13 or later** (prebuilt v0.14.0 binaries need macOS 26; later releases target 13). Uses cgo + EventKit. On first run, macOS will prompt for Calendar access.
 
 ## Quick Start
 
@@ -173,7 +173,12 @@ ical calendars delete "Projects"
 
 # Delete without confirmation
 ical calendars delete "Projects" -f
+
+# Target an exact calendar when several share a name
+ical calendars delete --id "<calendar-id>" -f
 ```
+
+A calendar name must match exactly one calendar. When several calendars share the name (for example, in different accounts), `update` and `delete` refuse, list each match with its source and ID, and ask for `--id`.
 
 ## Event Listing
 
@@ -218,6 +223,9 @@ ical add "Team Standup" -s "tomorrow 9am" -e "tomorrow 9:30am" -c Work
 # All-day event
 ical add "Company Holiday" -s 2026-03-15 --all-day -c Work
 
+# Multi-day all-day event: --end is the last day (Fri–Sun)
+ical add "Show Weekend" -s 2026-12-11 -e 2026-12-13 --all-day
+
 # With location and alerts
 # Passing any --alert gives the event exactly those alerts — the calendar's
 # default alerts are not merged in. Omit --alert to inherit the default,
@@ -240,6 +248,8 @@ ical add "Daily Standup" -s "tomorrow 9am" -e "tomorrow 9:15am" \
 ical add "NYC Meeting" -s "tomorrow 2pm" -e "tomorrow 3pm" \
   --timezone "America/New_York" -c Work
 ```
+
+> **Behavior change:** `ical add --all-day --end` is now the **last day** of the event, inclusive, the same as `ical update --end` and `list --to`. `--start 2026-12-11 --end 2026-12-13` covers Fri–Sun. Before, `add` treated `--end` as exclusive, so scripts that passed the day after the last day now get one extra day. Without `--end`, an all-day event covers its start day.
 
 ## Updating Events
 
@@ -296,6 +306,10 @@ ical add "Design review" --start "tomorrow 3pm" --calendar Work \
 # Add travel time before an event
 ical add "Client visit" --start "friday 2pm" --travel 45m
 
+# Set how an event shows on free/busy ("Show As")
+ical add "Anniversary" --start "oct 15" --all-day --availability free
+ical update 2 --availability busy
+
 # Respond to an invitation
 ical rsvp accepted 3          # accept the event at row 3
 ical rsvp declined <id>       # decline by event ID
@@ -339,10 +353,17 @@ ical import calendar.ics -c Personal --no-alert
 ical import events.json --dry-run
 ```
 
+ICS export writes all-day events as local calendar dates with an exclusive
+`DTEND`. Each recurring series is written once, as the series master with its
+`RRULE` and its real first date, even when that date falls before `--from`.
+An occurrence edited on its own becomes a separate `VEVENT` with a
+`RECURRENCE-ID`. `ical import` does not apply `RECURRENCE-ID`, so importing
+such a file adds the edited occurrence as a standalone event beside the series.
+
 ICS import resolves `TZID` values such as `America/New_York` with the system
 time zone database. It preserves the event time zone and applies daylight saving
 time for the event date. Times with a `Z` suffix remain UTC. Times without a
-`TZID` or `Z` suffix use the local system time zone. All-day dates remain dates.
+`TZID` or `Z` suffix use the local system time zone. All-day `DATE` values are read as local calendar days.
 Custom `VTIMEZONE` definitions are not interpreted; unknown zone identifiers
 return an error before any events are created. An embedded definition does not
 override the system rules for a known identifier.

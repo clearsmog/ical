@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,39 +17,12 @@ import (
 	"github.com/olekukonko/tablewriter/tw"
 )
 
-// lastListPath returns the path to the cached event ID list.
-func lastListPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".ical-last-list")
-}
-
-// SaveLastList writes event IDs to cache so row numbers can be used later.
-func SaveLastList(events []calendar.Event) {
-	ids := make([]string, len(events))
-	for i, e := range events {
-		ids[i] = e.ID
-	}
-	_ = os.WriteFile(lastListPath(), []byte(strings.Join(ids, "\n")+"\n"), 0644)
-}
-
-// LookupRowNumber returns the full event ID for a 1-based row number
-// from the last listing cache. Returns "" if not found.
-func LookupRowNumber(n int) string {
-	data, err := os.ReadFile(lastListPath())
-	if err != nil {
-		return ""
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if n < 1 || n > len(lines) {
-		return ""
-	}
-	return lines[n-1]
-}
-
 // PrintEvents prints events in the specified format and caches event IDs
 // for row-number-based lookup by show/update/delete.
 func PrintEvents(events []calendar.Event, format string) {
-	SaveLastList(events)
+	if err := SaveLastList(events); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: row numbers from this listing are unavailable: %v\n", err)
+	}
 	switch format {
 	case "json":
 		printEventsJSON(events, os.Stdout)
@@ -641,41 +613,48 @@ func truncate(s string, max int) string {
 }
 
 // PrintCreatedEvent prints summary info for a newly created event.
-func PrintCreatedEvent(e *calendar.Event, format string) {
-	writeEventResult(os.Stdout, e, format, "Created: ")
+func PrintCreatedEvent(e *calendar.Event, format string) error {
+	return printWrittenEvent(os.Stdout, "Created", e, format)
 }
 
-// PrintInvitationSummary prints a notice when attendees were requested.
-func PrintInvitationSummary(count int) {
-	if count <= 0 {
-		return
-	}
-	fmt.Printf("Invited %d attendee(s); invitations are sent by the calendar account.\n", count)
-}
-
-// PrintUpdatedEvent prints summary info for an updated event.
-func PrintUpdatedEvent(e *calendar.Event, format string) {
-	writeEventResult(os.Stdout, e, format, "Updated: ")
-}
-
-// writeEventResult reports a created or updated event. Under -o json it emits
-// the object shape show emits, so a script that creates an event can read the
-// result the same way it reads every other command's output.
-func writeEventResult(w io.Writer, e *calendar.Event, format, label string) {
+// printWrittenEvent prints a created or updated event. The ID is always the
+// full identifier: the prefix before ":" is shared by every event in a
+// source, so a truncated ID resolves to an arbitrary event.
+func printWrittenEvent(w io.Writer, verb string, e *calendar.Event, format string) error {
 	if format == "json" {
-		data, _ := json.MarshalIndent(toEventJSON(*e), "", "  ")
-		fmt.Fprintln(w, string(data))
-		return
+		data, err := json.MarshalIndent(toEventJSON(*e), "", "  ")
+		if err != nil {
+			return fmt.Errorf("encoding event as JSON: %w", err)
+		}
+		_, err = fmt.Fprintln(w, string(data))
+		return err
 	}
-
 	start := localizeTime(e.StartDate, e.TimeZone)
 	end := localizeTime(e.EndDate, e.TimeZone)
 	green := color.New(color.FgGreen, color.Bold)
-	green.Fprint(w, label)
+	green.Fprint(w, verb+": ")
 	fmt.Fprintf(w, "%s\n", e.Title)
 	fmt.Fprintf(w, "  Calendar: %s\n", e.Calendar)
 	fmt.Fprintf(w, "  When:     %s\n", dateparser.FormatTimeRange(start, end, e.AllDay))
 	fmt.Fprintf(w, "  ID:       %s\n", e.ID)
+	return nil
+}
+
+// PrintInvitationSummary prints a notice when attendees were requested. With
+// JSON output it goes to stderr so stdout stays a single JSON document.
+func PrintInvitationSummary(count int, format string) {
+	printInvitationSummary(os.Stdout, os.Stderr, count, format)
+}
+
+func printInvitationSummary(stdout, stderr io.Writer, count int, format string) {
+	if count <= 0 {
+		return
+	}
+	w := stdout
+	if format == "json" {
+		w = stderr
+	}
+	fmt.Fprintf(w, "Invited %d attendee(s); invitations are sent by the calendar account.\n", count)
 }
 
 // PrintCreatedCalendar prints summary info for a newly created calendar.
@@ -703,4 +682,9 @@ func writeCalendarResult(w io.Writer, c *calendar.Calendar, format, label string
 		fmt.Fprintf(w, "  Color:  %s\n", c.Color)
 	}
 	fmt.Fprintf(w, "  ID:     %s\n", c.ID)
+}
+
+// PrintUpdatedEvent prints summary info for an updated event.
+func PrintUpdatedEvent(e *calendar.Event, format string) error {
+	return printWrittenEvent(os.Stdout, "Updated", e, format)
 }

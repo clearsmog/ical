@@ -46,6 +46,7 @@ ical also accepts natural-language strings directly (`today`, `tomorrow`, `next 
 | "When is <person> free / busy" | `ical free a@x.com --from X --to Y` (needs Exchange/Workspace, NOT iCloud) |
 | "What invitations am I waiting on" | `ical inbox` |
 | "Add travel time before an event" | `ical add "title" --start X --travel 30m` |
+| "Show an event as free / busy" | `ical update <row-number> --availability free\|busy` (also on `ical add`) |
 | "List / create / rename / delete calendars" | `ical calendars [create\|update\|delete]` |
 | "Export / back up events" | `ical export --format json --output-file backup.json` |
 
@@ -75,7 +76,7 @@ Agents usually can't assume they know the right event ID. The robust pattern:
 2. Note the row number (`#1`, `#2`...) shown in the output.
 3. Act on it by row number: `ical show 2`, `ical update 3 --title "..."`, `ical delete 1 --force`.
 
-Row numbers are cached to `~/.ical-last-list` and stay valid until the next listing command runs. If you need a stable reference across sessions, capture the full event ID with `-o json | jq -r '.[0].id'` and use `--id "<id>"` for exact lookup.
+Row numbers are cached per session and stay valid until the next listing command in the same session runs. The session is the first of `ICAL_SESSION`, `CLAUDE_CODE_SESSION_ID`, `TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `ITERM_SESSION_ID` or `TERM_SESSION_ID` that is set; with none set, every process shares `~/.ical-last-list`. If you need a stable reference across sessions, capture the full event ID with `-o json | jq -r '.[0].id'` and use `--id "<id>"` for exact lookup.
 
 ## Gotchas (read before running)
 
@@ -84,9 +85,14 @@ Row numbers are cached to `~/.ical-last-list` and stay valid until the next list
 - **Row numbers reset on every listing.** Running `ical today` invalidates the row numbers from a previous `ical list`.
 - **`--id` is exact match only.** No prefix search, no partial match. Pass a full event ID from JSON output.
 - **`--id` and positional event args are mutually exclusive.** Pass one or the other.
+- **Every occurrence of a recurring series shares one ID** (detached ones add `/RID=…`). A row number targets the occurrence that row showed. With `--id`, add `--occurrence <date>` (or `"<date> <time>"` when a day has several) to `show`/`update`/`delete`; without it, the series' first occurrence is used. `--span this|future|all` sets the scope from there.
 - **`--repeat-days` only applies to `--repeat weekly`.** With any other frequency the CLI errors out. The recurrence engine silently discards the days otherwise.
+- **All-day `--end` is the last day, inclusive**, on both `add` and `update` (changed for `add`: older versions treated it as exclusive): `--all-day --start 2026-12-11 --end 2026-12-13` covers Fri–Sun. Omit `--end` for a single day.
+- **All-day events get the calendar's default all-day alert** (iCloud: 9 AM the day before) unless you pass `--alert` or `--no-alert`.
+- **`ical search` defaults to 30 days either side of today.** An empty result prints the searched range on stderr; pass `--from/--to` for anything further out.
+- **JSON times are UTC** (`...Z`) with the event's `timezone` alongside. Convert with an IANA zone, not a fixed offset.
 - **Timezone abbreviations (EST, CDT, BST, IST...) are rejected** inside date strings. Use `--timezone America/New_York` instead, with IANA names.
-- **Event IDs are calendar-scoped.** The UUID before `:` is the calendar ID shared by every event in that calendar. Short prefixes cannot disambiguate events within one calendar — prefer row numbers or `--id "<full>"`.
+- **Event IDs are calendar-scoped.** The UUID before `:` is the calendar ID shared by every event in that calendar. Short prefixes cannot disambiguate events within one calendar — prefer row numbers or `--id "<full>"`. `ical add` and `ical update` print the full ID (and the full event with `-o json`), so capture it from there.
 - **Inviting attendees sends real email.** `ical add --invite a@x.com` adds the person and the calendar account dispatches an invitation on save — there is no dry-run. Only invite addresses the user actually intends to notify. The organizer (the user) is added automatically, so a 1-invitee event shows 2 attendees.
 - **`--invite` is repeatable; one address per flag.** `--invite a@x.com --invite "Bob <b@y.com>"`. Do NOT pack multiple addresses into one value (`--invite "a@x.com,b@y.com"`) — that's rejected. Accepts a bare email or `Name <email>`.
 - **The `--attendee` flag on list/search is a read-only filter, not an invite.** Use `--invite` on `add` or `update` to invite.
@@ -176,9 +182,12 @@ Rule of thumb: passing **any** `--alert` gives you exactly those alerts. Passing
 ```bash
 ical calendars                                              # list (alias: cals)
 ical calendars create "Projects" --source iCloud --color "#FF6961"
-ical calendars update "Projects" --name "Side projects"
+ical calendars update "Projects" --title "Side projects"
 ical calendars delete "Projects" --force
+ical calendars delete --id "<calendar-id>" --force          # when a name matches several calendars
 ```
+
+`update`/`delete` refuse a name that matches more than one calendar (titles repeat across accounts) and print each candidate's source and ID; retry with `--id`.
 
 `create` requires `--source`. Valid sources come from existing calendars — inspect `ical calendars -o json | jq -r '.[].source' | sort -u` to discover them on the user's machine.
 

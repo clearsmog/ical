@@ -81,14 +81,18 @@ ical/
 - `charmbracelet/huh` — interactive forms and select menus (ThemeCatppuccin)
 
 ## Conventions
-- Row numbers (`#1`, `#2`...) in event tables; cached to `~/.ical-last-list` for `show 2`/`update 3`/`delete 1`
+- Row numbers (`#1`, `#2`...) in event tables; cached per session (`internal/ui/rowcache.go`, keyed by `ICAL_SESSION`/`CLAUDE_CODE_SESSION_ID`/`TMUX_PANE`/terminal session vars, falling back to `~/.ical-last-list`) for `show 2`/`update 3`/`delete 1`. The cache is replaced atomically; if a write fails the session's old cache is removed and a warning goes to stderr, so a row number never resolves against an older listing
 - Event tables show a leading `Date` column with vertical merge — the date prints only on day transitions. Label built from already-localized time so grouping follows the viewer's local day
 - List-command filters live as pure helpers in `cmd/ical/commands/list.go` (`filterExcludedCalendars`, `filterRecurring`, `attendeeMatches`, `normalizeCalendarName`). Add new filters there and unit-test them in `list_test.go` — keep them slice-in / slice-out so they compose
 - `ical add --alert X` implicitly sets `CreateEventInput.SuppressDefaultAlarms` so the saved event has exactly the user's alerts, not the calendar's default merged in. `--no-alert` alone forces zero alerts. Applies in both CLI and interactive (`-i`) paths
 - Event IDs: entire UUID prefix before `:` is shared per calendar — short IDs don't disambiguate. Use row numbers or interactive picker instead
 - show/update/delete accept 0 args (interactive huh picker), row number, or full/partial event ID
+- **Recurring writes must target the occurrence** (`cmd/ical/commands/occurrence.go`): every occurrence shares the series ID (detached ones append `/RID=…`; `seriesID()` strips it), and an ID lookup always yields the first occurrence. Rows cache `ID<TAB>occurrenceDate`; update/delete go through `updateEvent`/`deleteEvent`, which call go-eventkit's `UpdateEventOccurrence`/`DeleteEventOccurrence` unless `--span all`. `--occurrence <date>` picks one with `--id`
+- All-day `--end` is inclusive on `add`, `add -i`, `update` and `update -i` (`allDayEnd`/`normalizeUpdateEnd` in `eventflags.go` store 23:59:59 of the named day). This changed `add`, which used to be exclusive
 - `--to` dates: `endOfDayIfMidnight()` bumps midnight to 23:59:59 (in list, search, export, pickEvent)
-- All list/show commands support `-o json|table|plain`
+- All list/show commands support `-o json|table|plain`. `add`/`update` (and their `-i` forms) honour `-o json` via `ui.printWrittenEvent` (same `toEventJSON` shape as `show`); the invitation notice moves to stderr
+- `--availability busy|free|tentative|unavailable` on `add`/`update` sets "Show As" through go-eventkit v0.18.0 `Availability` inputs. The calendar must support the value (iCloud: busy/free only) or the write fails; not available with `-i`
+- `calendars update`/`delete` resolve targets through `resolveCalendar` (`calendars.go`): `--id` is exact; a name must match exactly one calendar case-insensitively, otherwise `errAmbiguousCalendar` lists each candidate's source and ID. Read-only targets fail with `ErrImmutable` before any write, and `checkCalendarID` verifies the updated calendar's ID. Only the no-argument picker is interactive (#71)
 - Date display: human-readable by default, ISO 8601 in JSON
 - Confirmation prompt for delete, `--force` to skip; batch delete with multiple args
 - Recurrence rules validated via `RecurrenceRule.Validate()` before EventKit call
@@ -130,6 +134,10 @@ make release                     # Build arm64+amd64 tarballs for GitHub upload
 make completions                 # bash/zsh/fish
 ```
 
+- **Deployment target is macOS 13.0**: `CGO_ENV` in the Makefile sets `MACOSX_DEPLOYMENT_TARGET` and `-mmacosx-version-min` for build, install and release (both arches). Without it, clang targets the build host's macOS (v0.14.0 shipped with minos 26.0). `-Werror=unguarded-availability-new` fails the build on an unguarded call to an API newer than 13. A plain `go build` / `go install` outside make still targets the host. Check a release with `otool -l bin/ical | grep -A4 LC_BUILD_VERSION` (minos 13.0)
+- Runtime errors don't print usage: root's PersistentPreRun sets `cmd.SilenceUsage`, which runs after flag/arg validation, so those errors still show usage
+- Interactive checks (`isInteractiveFile` in `skills.go`) ask the terminal driver (`charmbracelet/x/term`), not `ModeCharDevice` — `/dev/null` is a character device. `isTerminal` in `root.go` deliberately still uses `ModeCharDevice` for notices (output to `/dev/null` is discarded anyway)
+
 ### Release Process (manual, no CI)
 1. `git push` — push all commits to main **before** tagging. Never tag unpushed commits.
 2. `git tag vX.Y.Z` — tag after push so the tag points to a commit already on remote main
@@ -146,7 +154,8 @@ make completions                 # bash/zsh/fish
 
 ## Import, Selection, and Notice Contracts
 
-- Import supports JSON, CSV, and ICS. ICS uses system TZID rules; floating times use the local zone. Custom VTIMEZONE definitions are ignored; unknown zones fail before writes. `import --no-alert` clears imported alarms and suppresses calendar defaults.
+- Import supports JSON, CSV, and ICS. ICS uses system TZID rules; floating times use the local zone; `DATE` values are local civil days. Custom VTIMEZONE definitions are ignored; unknown zones fail before writes. `import --no-alert` clears imported alarms and suppresses calendar defaults.
+- ICS export: all-day dates come from the local day (EventKit ends all-day events at 23:59:59, so `DTEND` is the next day). `export.ResolveSeriesMasters` swaps each series' first listed occurrence for `client.Event(id)` (the real series start) before `export.ICS` writes one master per series; detached occurrences (reported with `Recurring=false`, `IsDetached=true`, `/RID=` IDs) become `RECURRENCE-ID` VEVENTs. Import does not apply `RECURRENCE-ID`.
 - Exact lookup checks the returned full ID for explicit `--id`, cached rows, and picker selections. Stale cached rows fail without fallback. Create/update summaries print full IDs. Positional prefixes must resolve uniquely in the one-year-before/after search window.
 - The command layer collects `ui.Notices` and detects Homebrew from the symlink-resolved executable (`Cellar/ical/<version>/bin/ical`). `ui.PrintNotices` renders them. Homebrew installs get `brew upgrade ical`; other paths retain the curl instruction.
 

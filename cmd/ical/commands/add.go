@@ -33,6 +33,7 @@ var (
 	addInteractive    bool
 	addInvite         []string
 	addTravel         string
+	addAvailability   string
 )
 
 var addCmd = &cobra.Command{
@@ -42,8 +43,8 @@ var addCmd = &cobra.Command{
 	Long:    "Creates a new calendar event. Title can be passed as argument or via --title flag.\nUse -i for interactive mode with guided prompts.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if addInteractive {
-			if len(addInvite) > 0 || addTravel != "" {
-				return fmt.Errorf("--invite and --travel are not supported in interactive mode (-i); pass them on the non-interactive command line")
+			if len(addInvite) > 0 || addTravel != "" || addAvailability != "" {
+				return fmt.Errorf("--invite, --travel and --availability are not supported in interactive mode (-i); pass them on the non-interactive command line")
 			}
 			return runAddInteractive()
 		}
@@ -72,6 +73,14 @@ var addCmd = &cobra.Command{
 				return fmt.Errorf("invalid --end date: %w", err)
 			}
 		}
+		if addAllDay {
+			if addEnd == "" {
+				endTime = startTime
+			}
+			if endTime, err = allDayEnd(startTime, endTime); err != nil {
+				return err
+			}
+		}
 
 		if addTimezone != "" {
 			loc, err := time.LoadLocation(addTimezone)
@@ -98,7 +107,7 @@ var addCmd = &cobra.Command{
 
 		// Parse alerts
 		for _, a := range addAlerts {
-			d, err := dateparser.ParseAlertDuration(a)
+			d, err := parseDuration(a)
 			if err != nil {
 				return err
 			}
@@ -128,11 +137,18 @@ var addCmd = &cobra.Command{
 		}
 		input.Attendees = attendees
 		if addTravel != "" {
-			d, err := dateparser.ParseAlertDuration(addTravel)
+			d, err := parseDuration(addTravel)
 			if err != nil {
 				return fmt.Errorf("invalid --travel duration: %w", err)
 			}
 			input.TravelTime = d
+		}
+		if addAvailability != "" {
+			a, err := parseAvailability(addAvailability)
+			if err != nil {
+				return err
+			}
+			input.Availability = &a
 		}
 
 		client, err := calendar.New()
@@ -149,10 +165,10 @@ var addCmd = &cobra.Command{
 			return fmt.Errorf("failed to create event: %w", err)
 		}
 
-		ui.PrintCreatedEvent(event, outputFormat)
-		if outputFormat != "json" {
-			ui.PrintInvitationSummary(len(input.Attendees))
+		if err := ui.PrintCreatedEvent(event, outputFormat); err != nil {
+			return err
 		}
+		ui.PrintInvitationSummary(len(input.Attendees), outputFormat)
 		return nil
 	},
 }
@@ -225,7 +241,8 @@ func init() {
 	addCmd.Flags().StringVar(&addRepeatDays, "repeat-days", "", "Days for weekly recurrence (e.g., mon,wed,fri)")
 	addCmd.Flags().StringVar(&addTimezone, "timezone", "", "IANA timezone (e.g., America/New_York)")
 	addCmd.Flags().StringArrayVar(&addInvite, "invite", nil, "Invite an attendee by email or \"Name <email>\" — repeatable (sends an invitation)")
-	addCmd.Flags().StringVar(&addTravel, "travel", "", "Travel time before the event (e.g., 30m, 1h)")
+	addCmd.Flags().StringVar(&addTravel, "travel", "", "Travel time before the event (e.g., 30m, 1h, 1h10m)")
+	addCmd.Flags().StringVar(&addAvailability, "availability", "", "Show as: busy, free, tentative, unavailable (calendar must support it)")
 	addCmd.Flags().BoolVarP(&addInteractive, "interactive", "i", false, "Interactive mode with guided prompts")
 
 	rootCmd.AddCommand(addCmd)
@@ -395,11 +412,17 @@ func runAddInteractive() error {
 	startTime, _ := dateparser.ParseDate(startStr) // validated above
 
 	endTime := startTime.Add(time.Hour)
-	if allDay {
-		endTime = time.Date(startTime.Year(), startTime.Month(), startTime.Day()+1,
-			0, 0, 0, 0, startTime.Location())
-	} else if strings.TrimSpace(endStr) != "" {
+	if strings.TrimSpace(endStr) != "" {
 		endTime, _ = dateparser.ParseDate(endStr) // validated above
+	}
+	if allDay {
+		if strings.TrimSpace(endStr) == "" {
+			endTime = startTime
+		}
+		var err error
+		if endTime, err = allDayEnd(startTime, endTime); err != nil {
+			return err
+		}
 	}
 
 	if tz != "" {
@@ -429,7 +452,7 @@ func runAddInteractive() error {
 			if a == "" {
 				continue
 			}
-			d, err := dateparser.ParseAlertDuration(a)
+			d, err := parseDuration(a)
 			if err != nil {
 				return err
 			}
@@ -464,8 +487,7 @@ func runAddInteractive() error {
 	}
 
 	fmt.Println()
-	ui.PrintCreatedEvent(event, outputFormat)
-	return nil
+	return ui.PrintCreatedEvent(event, outputFormat)
 }
 
 // buildRecurrenceRule builds the recurrence rule from the addRepeat* globals.

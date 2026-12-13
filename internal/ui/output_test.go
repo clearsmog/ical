@@ -13,53 +13,59 @@ import (
 	"github.com/BRO3886/go-eventkit/calendar"
 )
 
-// add and update honour -o like every other command: a script that creates an
-// event must be able to parse the result rather than scrape the summary.
-func TestWriteEventResultJSON(t *testing.T) {
-	const id = "00000000-1111-2222-3333-444444444444:AAAAAAAA-0000-0000-0000-00000000000A"
-	event := calendar.Event{ID: id, Title: "Interview - round 2", Calendar: "Work"}
-
-	var buf bytes.Buffer
-	writeEventResult(&buf, &event, "json", "Created: ")
-
-	var got map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
-		t.Fatalf("output is not valid JSON: %v\ngot: %s", err, buf.String())
+// With -o json, add/update emit the written event in the same shape as
+// `show -o json`, so scripts can capture the full ID without parsing text.
+func TestPrintWrittenEventJSON(t *testing.T) {
+	const id = "448B255C-4738-4E0B-9A11-5C1E7E0F2B6D:8F1D2C3B-AAAA-BBBB-CCCC-DDDDEEEEFFFF"
+	e := &calendar.Event{
+		ID:        id,
+		Title:     "Dentist",
+		Calendar:  "Family",
+		StartDate: time.Date(2026, 10, 1, 13, 0, 0, 0, time.UTC),
+		EndDate:   time.Date(2026, 10, 1, 14, 0, 0, 0, time.UTC),
 	}
-	if got["id"] != id {
-		t.Errorf("id = %v, want %s", got["id"], id)
-	}
-	if strings.Contains(buf.String(), "Created:") {
-		t.Error("JSON output carries the human summary label")
-	}
-}
 
-func TestWriteEventResultTable(t *testing.T) {
-	const id = "00000000-1111-2222-3333-444444444444:AAAAAAAA-0000-0000-0000-00000000000A"
-	event := calendar.Event{ID: id, Title: "Interview - round 2", Calendar: "Work"}
-
-	var buf bytes.Buffer
-	writeEventResult(&buf, &event, "table", "Created: ")
-
-	out := buf.String()
-	if !strings.Contains(out, "Created: ") || !strings.Contains(out, "Interview - round 2") {
-		t.Errorf("summary missing from table output: %q", out)
-	}
-	// The full ID is what --id accepts; a truncated one identifies no event.
-	if !strings.Contains(out, id) {
-		t.Errorf("full ID missing from table output: %q", out)
+	for _, verb := range []string{"Created", "Updated"} {
+		t.Run(verb, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := printWrittenEvent(&buf, verb, e, "json"); err != nil {
+				t.Fatalf("printWrittenEvent: %v", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+				t.Fatalf("not JSON: %v\n%s", err, buf.String())
+			}
+			if got["id"] != id {
+				t.Errorf("id = %v, want %s", got["id"], id)
+			}
+		})
 	}
 }
 
-func TestWriteCalendarResultJSON(t *testing.T) {
-	cal := calendar.Calendar{ID: "CAL-1", Title: "Work"}
-
-	var buf bytes.Buffer
-	writeCalendarResult(&buf, &cal, "json", "Created: ")
-
-	var got map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
-		t.Fatalf("output is not valid JSON: %v\ngot: %s", err, buf.String())
+// The invitation notice must not corrupt JSON on stdout.
+func TestPrintInvitationSummaryStream(t *testing.T) {
+	tests := []struct {
+		name       string
+		count      int
+		format     string
+		wantStdout bool
+		wantStderr bool
+	}{
+		{"table to stdout", 2, "table", true, false},
+		{"json to stderr", 2, "json", false, true},
+		{"no attendees", 0, "table", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			printInvitationSummary(&out, &errOut, tt.count, tt.format)
+			if (out.Len() > 0) != tt.wantStdout {
+				t.Errorf("stdout = %q", out.String())
+			}
+			if (errOut.Len() > 0) != tt.wantStderr {
+				t.Errorf("stderr = %q", errOut.String())
+			}
+		})
 	}
 }
 
@@ -382,7 +388,7 @@ func TestMutationOutputFullID(t *testing.T) {
 	event := calendar.Event{ID: id, Title: "Fixture", Calendar: "Test"}
 	for _, tt := range []struct {
 		name  string
-		print func(*calendar.Event, string)
+		print func(*calendar.Event, string) error
 	}{
 		{"created", PrintCreatedEvent},
 		{"updated", PrintUpdatedEvent},
@@ -396,7 +402,9 @@ func TestMutationOutputFullID(t *testing.T) {
 			stdout := os.Stdout
 			t.Cleanup(func() { os.Stdout = stdout })
 			os.Stdout = w
-			tt.print(&event, "table")
+			if err := tt.print(&event, "table"); err != nil {
+				t.Fatalf("print: %v", err)
+			}
 			os.Stdout = stdout
 			if err := w.Close(); err != nil {
 				t.Fatalf("closing output pipe: %v", err)
@@ -409,5 +417,17 @@ func TestMutationOutputFullID(t *testing.T) {
 				t.Errorf("output omitted full ID: %q", data)
 			}
 		})
+	}
+}
+
+func TestWriteCalendarResultJSON(t *testing.T) {
+	cal := calendar.Calendar{ID: "CAL-1", Title: "Work"}
+
+	var buf bytes.Buffer
+	writeCalendarResult(&buf, &cal, "json", "Created: ")
+
+	var got map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("output is not valid JSON: %v\ngot: %s", err, buf.String())
 	}
 }

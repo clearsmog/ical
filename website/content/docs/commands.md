@@ -98,12 +98,18 @@ ical calendars update "Projects" -i
 
 # Interactive picker (no argument)
 ical calendars update -i
+
+# Exact calendar ID, when a name matches more than one calendar
+ical calendars update --id "<calendar-id>" --title "Archived"
 ```
+
+A calendar name must match exactly one calendar (case-insensitive). Titles can repeat across accounts, so when a name matches several calendars, `update` and `delete` refuse and list each match with its source and ID. Pass `--id <calendar-id>` (from `ical calendars -o json`) to choose one. Read-only calendars are refused before any change.
 
 #### Flags
 
 | Flag              | Short | Description                                  |
 |-------------------|-------|----------------------------------------------|
+| `--id`            |       | Exact calendar ID (no name matching)         |
 | `--title`         | `-T`  | New calendar title                           |
 | `--color`         |       | New calendar color (hex, e.g., "#42D692")    |
 | `--interactive`   | `-i`  | Interactive mode with guided prompts         |
@@ -125,12 +131,18 @@ ical calendars delete "Projects" --force
 
 # Interactive picker (no argument)
 ical calendars delete
+
+# Exact calendar ID
+ical calendars delete --id "<calendar-id>" --force
 ```
+
+The same name rules as `update` apply: an ambiguous name is refused, and `--id` picks one calendar exactly.
 
 #### Flags
 
 | Flag      | Short | Description                |
 |-----------|-------|----------------------------|
+| `--id`    |       | Exact calendar ID          |
 | `--force` | `-f`  | Skip confirmation prompt   |
 
 Subscribed and birthday calendars cannot be deleted (immutable).
@@ -159,7 +171,7 @@ ical list -f today -t "in 7 days" -c Work
 | `--limit`             | `-n`  | Maximum number of results                      |
 | `--sort`              |       | Sort by: `title`, `time`, `calendar`           |
 
-Events are displayed with row numbers (`#1`, `#2`, ...) that can be used with `show`, `update`, and `delete`. The row mapping is cached to `~/.ical-last-list` so subsequent commands can reference events by number. When events span multiple years, the date column includes the year for disambiguation.
+Events are displayed with row numbers (`#1`, `#2`, ...) that can be used with `show`, `update`, and `delete`. The row mapping is cached per terminal session (see [Architecture](../architecture/)) so subsequent commands in the same session can reference events by number. When events span multiple years, the date column includes the year for disambiguation.
 
 ```bash
 # List, then act on event #2
@@ -276,7 +288,7 @@ ical add -i
 | Flag              | Short | Description                                |
 |-------------------|-------|--------------------------------------------|
 | `--start`         | `-s`  | Start time (natural language)              |
-| `--end`           | `-e`  | End time (natural language)                |
+| `--end`           | `-e`  | End time (natural language). With `--all-day`, the last day (inclusive) |
 | `--calendar`      | `-c`  | Calendar to add to                         |
 | `--location`      | `-l`  | Event location                             |
 | `--all-day`       |       | Create an all-day event                    |
@@ -284,19 +296,23 @@ ical add -i
 | `--no-alert`      |       | Create with zero alerts (overrides calendar default alerts) |
 | `--timezone`      |       | Timezone (e.g., `America/New_York`)        |
 | `--invite`        |       | Invite an attendee (`email` or `"Name <email>"`) — repeatable; sends an invitation |
-| `--travel`        |       | Travel time before the event (e.g., `30m`, `1h`) |
+| `--travel`        |       | Travel time before the event (e.g., `30m`, `1h`, `1h10m`) |
+| `--availability`  |       | Show as: `busy`, `free`, `tentative`, `unavailable` (the calendar must support it; iCloud supports busy/free) |
 | `--repeat`        |       | Recurrence: `daily`, `weekly`, `monthly`, `yearly` |
 | `--repeat-days`   |       | Days for weekly recurrence (repeatable)    |
 | `--repeat-until`  |       | Recurrence end date (a bare date includes the whole day) |
 | `--interactive`   | `-i`  | Use guided interactive form                |
 
-`--invite` and `--travel` are not available in interactive (`-i`) mode. Inviting an attendee makes the calendar account send a real invitation email on save, and the organizer (you) is added automatically.
+`--invite`, `--travel` and `--availability` are not available in interactive (`-i`) mode. Inviting an attendee makes the calendar account send a real invitation email on save, and the organizer (you) is added automatically.
 
 ### Examples
 
 ```bash
 # All-day event
 ical add "Company Holiday" -s 2026-03-15 --all-day -c Work
+
+# Multi-day all-day event: --end is the last day (Fri–Sun)
+ical add "Show Weekend" -s 2026-12-11 -e 2026-12-13 --all-day
 
 # With location and multiple alerts
 # Passing any --alert gives the event exactly those alerts — the calendar's
@@ -320,9 +336,14 @@ ical add "NYC Meeting" -s "tomorrow 2pm" -e "tomorrow 3pm" \
   --timezone "America/New_York" -c Work
 ```
 
+> **Behavior change:** `ical add --all-day --end` is now the **last day** of the event, inclusive, the same as `ical update --end` and `list --to`. `--start 2026-12-11 --end 2026-12-13` covers Fri–Sun. Before, `add` treated `--end` as exclusive, so scripts that passed the day after the last day now get one extra day. Without `--end`, an all-day event covers its start day.
+
 ### Interactive Mode
 
 The `-i` flag launches a guided form where you fill in each field step by step. The form uses the Catppuccin theme and supports calendar selection from a dropdown.
+
+
+With `-o json`, `add` and `update` print the written event in the same shape as `show -o json`, including the full `id`. The invitation notice goes to stderr so stdout stays valid JSON.
 
 ---
 
@@ -358,16 +379,19 @@ ical update --id "577B8983-DF44:abc" --title "New Title"
 | `--id`            |       | Full event ID — exact match, no prefix search |
 | `--title`         |       | New title                                  |
 | `--start`         | `-s`  | New start time (natural language)          |
-| `--end`           | `-e`  | New end time (natural language)            |
+| `--end`           | `-e`  | New end time (natural language). On an all-day event, the last day (inclusive) |
 | `--calendar`      | `-c`  | Move to different calendar                 |
 | `--location`      | `-l`  | New location                               |
 | `--all-day`       |       | Toggle all-day status                      |
 | `--alert`         |       | Replace alerts (repeatable)                |
 | `--timezone`      |       | New timezone                               |
+| `--travel`        |       | Travel time (e.g., `30m`, `1h10m`; `none` to clear) |
+| `--availability`  |       | Show as: `busy`, `free`, `tentative`, `unavailable` |
 | `--repeat`        |       | New recurrence pattern                     |
 | `--repeat-days`   |       | New recurrence days                        |
 | `--repeat-until`  |       | New recurrence end date                    |
-| `--span`          |       | Apply to: `this` or `future` occurrences   |
+| `--span`          |       | Apply to: `this`, `future`, or `all` occurrences |
+| `--occurrence`    |       | With `--id`: the occurrence to change, by original date (add a time if a day has several) |
 | `--interactive`   | `-i`  | Use guided interactive form                |
 
 > `update` applies changes immediately — there is no confirmation prompt and no `--force` flag.
@@ -408,6 +432,9 @@ ical delete --id "577B8983-DF44:abc" --force
 | `--id`     |       | Full event ID — exact match, no prefix search |
 | `--force`  | `-f`  | Skip confirmation prompt                      |
 | `--span`   |       | For recurring: `this`, `future`, or `all` (whole series) |
+| `--occurrence` |   | With `--id`: the occurrence to delete, by original date (add a time if a day has several) |
+
+A row number or picker choice on a recurring event targets the occurrence that row showed, not the first occurrence of the series. A delete that leaves the occurrence in place fails instead of reporting success.
 
 ### Batch Delete
 
@@ -546,6 +573,13 @@ ical export --format ics --output-file calendar.ics
 - **CSV**: Tabular format suitable for spreadsheets
 - **ICS**: RFC 5545 iCalendar format, compatible with any calendar app
 
+ICS export writes all-day events as local calendar dates with an exclusive
+`DTEND`. Each recurring series is written once, as the series master with its
+`RRULE` and its real first date, even when that date falls before `--from`.
+An occurrence edited on its own becomes a separate `VEVENT` with a
+`RECURRENCE-ID`. `ical import` does not apply `RECURRENCE-ID`, so importing
+such a file adds the edited occurrence as a standalone event beside the series.
+
 ---
 
 ## ical import
@@ -572,7 +606,7 @@ The format is auto-detected from the file extension (`.json`, `.csv`, or `.ics`)
 
 ICS import resolves `TZID` values with the system time zone database. UTC values
 with a `Z` suffix remain UTC; floating date-times use the local system zone.
-All-day dates remain dates. During a daylight saving overlap, the first occurrence
+All-day `DATE` values are read as local calendar days. During a daylight saving overlap, the first occurrence
 is used; during a gap, the offset before the gap is used, as RFC 5545 requires.
 Custom `VTIMEZONE` definitions are not interpreted and do not override system zones.
 Unknown zone identifiers fail parsing before any events are created.
